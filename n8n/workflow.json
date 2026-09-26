@@ -1,0 +1,1420 @@
+{
+  "name": "Twilio inbound to GoHighLevel, escalated to Slack",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "twilio-sms",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "twilio-sms",
+      "name": "Twilio SMS",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "twilio-sms"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "twilio-call-status",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "twilio-call-status",
+      "name": "Twilio call status",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        160
+      ],
+      "webhookId": "twilio-call-status"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Both webhook URLs are public. Anyone who finds them can post an \"inbound\n// SMS\" or press a Slack button, so both requests are checked against the\n// signature the sender computed with a secret only the two sides know.\n\nconst { createHmac, timingSafeEqual } = require('crypto');\n\nfunction same(a, b) {\n  const x = Buffer.from(String(a));\n  const y = Buffer.from(String(b));\n  return x.length === y.length && timingSafeEqual(x, y);\n}\n\n// Twilio: HMAC-SHA1 over the full URL it called, followed by every POST\n// parameter as name + value, names sorted. Base64. Header X-Twilio-Signature.\n//\n// The URL must be the one Twilio used, byte for byte. Behind a proxy that\n// rewrites the scheme or host, the signature is computed over the public URL,\n// not over what the workflow sees.\nfunction twilioSignature(authToken, url, params) {\n  const data = Object.keys(params).sort().reduce((acc, k) => acc + k + params[k], url);\n  return createHmac('sha1', authToken).update(data, 'utf8').digest('base64');\n}\n\nfunction verifyTwilio(authToken, url, params, signature) {\n  if (!signature) return false;\n  return same(twilioSignature(authToken, url, params), signature);\n}\n\n// Slack: HMAC-SHA256 over \"v0:<timestamp>:<raw body>\", hex, prefixed \"v0=\".\n// A request older than five minutes is refused even with a valid signature,\n// otherwise a captured button press can be replayed.\nconst SLACK_MAX_AGE_S = 5 * 60;\n\nfunction slackSignature(signingSecret, timestamp, rawBody) {\n  return 'v0=' + createHmac('sha256', signingSecret).update(`v0:${timestamp}:${rawBody}`, 'utf8').digest('hex');\n}\n\nfunction verifySlack(signingSecret, timestamp, rawBody, signature, nowS) {\n  if (!signature || !timestamp) return false;\n  if (Math.abs(nowS - Number(timestamp)) > SLACK_MAX_AGE_S) return false;\n  return same(slackSignature(signingSecret, timestamp, rawBody), signature);\n}\n\n\n// Twilio signs the public URL it called. PUBLIC_BASE_URL is that URL's origin\n// as Twilio sees it, which behind a tunnel or proxy is not what n8n sees.\nconst path = $('Twilio SMS').isExecuted ? 'twilio-sms' : 'twilio-call-status';\nconst url = $env.PUBLIC_BASE_URL.replace(/\\/$/, '') + '/webhook/' + path;\nconst req = $input.first().json;\nconst p = req.body || {};\nconst ok = verifyTwilio($env.TWILIO_AUTH_TOKEN, url, p, req.headers['x-twilio-signature']);\n\n// The client is the other party: From on an inbound call or text, To when\n// someone here called them back.\nconst outbound = String(p.Direction || '').startsWith('outbound');\nconst other = outbound ? p.To : p.From;\n\nconst event = path === 'twilio-sms'\n  ? { kind: 'sms', sid: p.MessageSid, from: other, body: p.Body || '', at: Date.now() }\n  : { kind: 'call', sid: p.CallSid, from: other, status: p.DialCallStatus || p.CallStatus, answeredBy: outbound ? 'a call back' : 'someone', at: Date.now() };\n\nreturn [{ json: { ok, event } }];"
+      },
+      "id": "verify-twilio",
+      "name": "Verify Twilio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "Signed by Twilio?",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "signed-by-twilio-",
+      "name": "Signed by Twilio?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "<Response/>",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/xml"
+              }
+            ]
+          }
+        }
+      },
+      "id": "twiml-ack",
+      "name": "TwiML ack",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "",
+        "options": {
+          "responseCode": 403,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain"
+              }
+            ]
+          }
+        }
+      },
+      "id": "reject",
+      "name": "Reject",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ghl-outbound",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "ghl-outbound-message",
+      "name": "GHL outbound message",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        320
+      ],
+      "webhookId": "ghl-outbound"
+    },
+    {
+      "parameters": {
+        "jsCode": "// GoHighLevel OutboundMessage webhook: somebody answered, from the web app,\n// the mobile app, or a workflow. Which one does not matter; that it happened\n// does.\nconst b = $input.first().json.body || {};\nif (b.type !== 'OutboundMessage' || !b.contactId) return [];\nreturn [{ json: { event: {\n  kind: 'reply',\n  sid: 'ghl:' + b.messageId,\n  contactId: b.contactId,\n  channel: 'GoHighLevel',\n  by: b.userId || 'a workflow',\n  at: b.dateAdded ? Date.parse(b.dateAdded) : Date.now(),\n} } }];"
+      },
+      "id": "reply-event",
+      "name": "Reply event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-interactive",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "slack-button",
+      "name": "Slack button",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        480
+      ],
+      "webhookId": "slack-interactive"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Both webhook URLs are public. Anyone who finds them can post an \"inbound\n// SMS\" or press a Slack button, so both requests are checked against the\n// signature the sender computed with a secret only the two sides know.\n\nconst { createHmac, timingSafeEqual } = require('crypto');\n\nfunction same(a, b) {\n  const x = Buffer.from(String(a));\n  const y = Buffer.from(String(b));\n  return x.length === y.length && timingSafeEqual(x, y);\n}\n\n// Twilio: HMAC-SHA1 over the full URL it called, followed by every POST\n// parameter as name + value, names sorted. Base64. Header X-Twilio-Signature.\n//\n// The URL must be the one Twilio used, byte for byte. Behind a proxy that\n// rewrites the scheme or host, the signature is computed over the public URL,\n// not over what the workflow sees.\nfunction twilioSignature(authToken, url, params) {\n  const data = Object.keys(params).sort().reduce((acc, k) => acc + k + params[k], url);\n  return createHmac('sha1', authToken).update(data, 'utf8').digest('base64');\n}\n\nfunction verifyTwilio(authToken, url, params, signature) {\n  if (!signature) return false;\n  return same(twilioSignature(authToken, url, params), signature);\n}\n\n// Slack: HMAC-SHA256 over \"v0:<timestamp>:<raw body>\", hex, prefixed \"v0=\".\n// A request older than five minutes is refused even with a valid signature,\n// otherwise a captured button press can be replayed.\nconst SLACK_MAX_AGE_S = 5 * 60;\n\nfunction slackSignature(signingSecret, timestamp, rawBody) {\n  return 'v0=' + createHmac('sha256', signingSecret).update(`v0:${timestamp}:${rawBody}`, 'utf8').digest('hex');\n}\n\nfunction verifySlack(signingSecret, timestamp, rawBody, signature, nowS) {\n  if (!signature || !timestamp) return false;\n  if (Math.abs(nowS - Number(timestamp)) > SLACK_MAX_AGE_S) return false;\n  return same(slackSignature(signingSecret, timestamp, rawBody), signature);\n}\n\n\n// Slack signs the raw body. n8n keeps it only with the webhook's Raw Body\n// option on; the parsed form fields are not enough to recompute the signature.\nconst req = $input.first().json;\nconst raw = Buffer.from($input.first().binary.data.data, 'base64').toString('utf8');\nconst ok = verifySlack($env.SLACK_SIGNING_SECRET, req.headers['x-slack-request-timestamp'], raw, req.headers['x-slack-signature'], Math.floor(Date.now() / 1000));\n\nconst payload = JSON.parse(new URLSearchParams(raw).get('payload') || '{}');\nconst action = (payload.actions || [])[0] || {};\nconst event = { kind: action.action_id === 'triaged' ? 'triaged' : 'claim', sid: 'slack:' + payload.trigger_id, key: action.value, user: payload.user?.name || payload.user?.id, responseUrl: payload.response_url, at: Date.now() };\nreturn [{ json: { ok, event } }];"
+      },
+      "id": "verify-slack-button",
+      "name": "Verify Slack button",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "Signed by Slack?",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "signed-by-slack-",
+      "name": "Signed by Slack?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain"
+              }
+            ]
+          }
+        }
+      },
+      "id": "slack-ack",
+      "name": "Slack ack",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        440
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "",
+        "options": {
+          "responseCode": 401,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain"
+              }
+            ]
+          }
+        }
+      },
+      "id": "slack-reject",
+      "name": "Slack reject",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map((i) => ({ json: { event: i.json.event } }));"
+      },
+      "id": "event",
+      "name": "Event",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_INBOUND_SEEN_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "inbound_seen"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "sid",
+              "keyValue": "={{ $json.event.sid }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "seen-",
+      "name": "Seen?",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        300
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// The redelivered webhook stops here. Twilio redelivers when it did not get a\n// timely answer, which is why the Respond node acknowledges before any of the\n// slow work below.\nconst e = $('Event').first().json.event;\nconst seen = $input.all().some((i) => i.json.sid === e.sid);\nreturn seen ? [] : [{ json: { sid: e.sid, at: String(e.at) } }];"
+      },
+      "id": "first-delivery-",
+      "name": "First delivery?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_INBOUND_SEEN_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "inbound_seen"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {}
+      },
+      "id": "mark-seen",
+      "name": "Mark seen",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "Needs a contact?",
+              "leftValue": "={{ ['sms', 'call'].includes($('Event').first().json.event.kind) }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "needs-a-contact-",
+      "name": "Needs a contact?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/contacts/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ locationId: $env.GHL_LOCATION_ID, pageLimit: 20, query: String($('Event').first().json.event.from || '').replace(/\\D/g, '').slice(-10) }) }}",
+        "options": {}
+      },
+      "id": "ghl-contacts-by-number",
+      "name": "GHL: contacts by number",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// A phone number as typed by a person is not an identifier. The same line\n// arrives from Twilio as +14155550142 and sits in the CRM as (415) 555-0142,\n// 415.555.0142, 1-415-555-0142 or 00 1 415 555 0142.\n//\n// Everything is reduced to E.164 before it is compared. A value that cannot be\n// reduced with confidence returns null, and null never matches anything:\n// an unparsed number costs a manual triage, a wrongly parsed one attaches a\n// stranger's message to a client.\n\nfunction normalizePhone(raw, { defaultCountry = '1' } = {}) {\n  if (raw == null) return null;\n  let s = String(raw).trim();\n  if (!s) return null;\n\n  // \"ext. 12\", \"x12\", \"#12\" belong to a desk, not to the line.\n  s = s.replace(/\\s*(?:ext\\.?|x|#)\\s*\\d+\\s*$/i, '');\n\n  let international = s.startsWith('+');\n  // \"+44 (0)20 ...\" shows the trunk zero for local callers; it is not dialled\n  // from abroad and is not part of the number.\n  if (international) s = s.replace(/\\(0\\)/g, '');\n  let digits = s.replace(/\\D/g, '');\n\n  if (!international && digits.startsWith('00')) {\n    international = true;\n    digits = digits.slice(2);\n  }\n\n  if (!international) {\n    if (defaultCountry === '1') {\n      // North America: ten digits, optionally led by the country code.\n      if (digits.length === 10) digits = '1' + digits;\n      else if (!(digits.length === 11 && digits.startsWith('1'))) return null;\n    } else if (digits.startsWith('0')) {\n      // Most other plans: a national number carries a trunk 0 that the\n      // international form drops.\n      digits = defaultCountry + digits.slice(1);\n    } else {\n      return null;\n    }\n  }\n\n  if (digits.length < 8 || digits.length > 15) return null;\n  return '+' + digits;\n}\n\n// Which contact a message belongs to. There are three answers, not two.\n//\n// One contact: route the message to it.\n// None: the number is unknown. It goes to a person to sort out. Creating a\n//   contact for every unrecognised text fills the CRM with delivery\n//   notifications, wrong numbers and one-word replies within a week.\n// Several: the same person imported twice, or a shared office line. Picking\n//   one splits the conversation across two records, and the next person to\n//   open either sees half of it. This also goes to a person.\n\n\n\nfunction phonesOf(contact) {\n  const extra = (contact.additionalPhones || []).map((p) => (typeof p === 'string' ? p : p?.phone));\n  return [contact.phone, ...extra].filter(Boolean);\n}\n\nfunction matchContact(from, contacts, opts = {}) {\n  const phone = normalizePhone(from, opts);\n  if (!phone) return { kind: 'none', phone: null };\n\n  const hits = contacts.filter((c) => phonesOf(c).some((p) => normalizePhone(p, opts) === phone));\n\n  if (hits.length === 1) return { kind: 'one', phone, contact: hits[0] };\n  if (hits.length === 0) return { kind: 'none', phone };\n  return { kind: 'many', phone, candidates: hits };\n}\n\nconst e = $('Event').first().json.event;\nif (e.kind === 'sms' || e.kind === 'call') {\n  const contacts = ($input.first().json.contacts || []).map((c) => ({ id: c.id, phone: c.phone, additionalPhones: c.additionalPhones }));\n  const m = matchContact(e.from, contacts, { defaultCountry: $env.DEFAULT_COUNTRY || '1' });\n  return [{ json: { key: m.kind === 'one' ? m.contact.id : 'phone:' + (m.phone || e.from) } }];\n}\nreturn [{ json: { key: e.contactId || e.key } }];"
+      },
+      "id": "thread-key",
+      "name": "Thread key",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_INBOUND_THREADS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "inbound_threads"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "key",
+              "keyValue": "={{ $json.key }}"
+            }
+          ]
+        },
+        "returnAll": true
+      },
+      "id": "thread",
+      "name": "Thread",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        300
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// A phone number as typed by a person is not an identifier. The same line\n// arrives from Twilio as +14155550142 and sits in the CRM as (415) 555-0142,\n// 415.555.0142, 1-415-555-0142 or 00 1 415 555 0142.\n//\n// Everything is reduced to E.164 before it is compared. A value that cannot be\n// reduced with confidence returns null, and null never matches anything:\n// an unparsed number costs a manual triage, a wrongly parsed one attaches a\n// stranger's message to a client.\n\nfunction normalizePhone(raw, { defaultCountry = '1' } = {}) {\n  if (raw == null) return null;\n  let s = String(raw).trim();\n  if (!s) return null;\n\n  // \"ext. 12\", \"x12\", \"#12\" belong to a desk, not to the line.\n  s = s.replace(/\\s*(?:ext\\.?|x|#)\\s*\\d+\\s*$/i, '');\n\n  let international = s.startsWith('+');\n  // \"+44 (0)20 ...\" shows the trunk zero for local callers; it is not dialled\n  // from abroad and is not part of the number.\n  if (international) s = s.replace(/\\(0\\)/g, '');\n  let digits = s.replace(/\\D/g, '');\n\n  if (!international && digits.startsWith('00')) {\n    international = true;\n    digits = digits.slice(2);\n  }\n\n  if (!international) {\n    if (defaultCountry === '1') {\n      // North America: ten digits, optionally led by the country code.\n      if (digits.length === 10) digits = '1' + digits;\n      else if (!(digits.length === 11 && digits.startsWith('1'))) return null;\n    } else if (digits.startsWith('0')) {\n      // Most other plans: a national number carries a trunk 0 that the\n      // international form drops.\n      digits = defaultCountry + digits.slice(1);\n    } else {\n      return null;\n    }\n  }\n\n  if (digits.length < 8 || digits.length > 15) return null;\n  return '+' + digits;\n}\n\n// Which contact a message belongs to. There are three answers, not two.\n//\n// One contact: route the message to it.\n// None: the number is unknown. It goes to a person to sort out. Creating a\n//   contact for every unrecognised text fills the CRM with delivery\n//   notifications, wrong numbers and one-word replies within a week.\n// Several: the same person imported twice, or a shared office line. Picking\n//   one splits the conversation across two records, and the next person to\n//   open either sees half of it. This also goes to a person.\n\n\n\nfunction phonesOf(contact) {\n  const extra = (contact.additionalPhones || []).map((p) => (typeof p === 'string' ? p : p?.phone));\n  return [contact.phone, ...extra].filter(Boolean);\n}\n\nfunction matchContact(from, contacts, opts = {}) {\n  const phone = normalizePhone(from, opts);\n  if (!phone) return { kind: 'none', phone: null };\n\n  const hits = contacts.filter((c) => phonesOf(c).some((p) => normalizePhone(p, opts) === phone));\n\n  if (hits.length === 1) return { kind: 'one', phone, contact: hits[0] };\n  if (hits.length === 0) return { kind: 'none', phone };\n  return { kind: 'many', phone, candidates: hits };\n}\n\n// The inbox has two failure modes, and they point in opposite directions.\n//\n// Silence: a text arrives at 19:40, nobody sees it until morning.\n// Duplicates: three people see it at once, and the client gets two different\n//   answers from two different people.\n//\n// An escalation that only knows about itself cures the first and causes the\n// second: it keeps pinging Slack about a message somebody already answered\n// from GoHighLevel or from their phone. So the state here is not \"was this\n// escalated\" but \"which inbound messages are still unanswered, by anyone,\n// through any channel\".\n//\n// Everything is a pure function over a plain JSON state, so the same code runs\n// in the tests, in the simulator and inside an n8n Code node.\n\n\n\nconst SLA_MS = 10 * 60 * 1000;\nconst SEEN_KEEP_MS = 48 * 60 * 60 * 1000;\n\n// A call that reached a person is an answer. One that did not is a message\n// that needs one.\nconst MISSED = new Set(['no-answer', 'busy', 'failed', 'canceled']);\n\nfunction emptyState() {\n  return { seen: {}, threads: {}, triage: {} };\n}\n\nfunction preview(text) {\n  const t = String(text ?? '').replace(/\\s+/g, ' ').trim();\n  return t.length > 140 ? t.slice(0, 137) + '...' : t;\n}\n\n// Twilio delivers a webhook again when the first delivery did not get a\n// timely answer, so the same SMS can arrive twice. MessageSid / CallSid is the\n// one thing that stays the same across a redelivery.\nfunction firstTime(state, sid, at) {\n  if (!sid) return true;\n  if (state.seen[sid]) return false;\n  state.seen[sid] = at;\n  return true;\n}\n\nfunction escalationText(thread) {\n  const n = thread.pending.length;\n  return `${thread.name}: ${n} unanswered ${n === 1 ? 'message' : 'messages'} - \"${thread.lastPreview}\"`;\n}\n\nfunction onInbound(state, event, opts) {\n  const actions = [];\n  const isCall = event.kind === 'call';\n\n  if (isCall && !MISSED.has(event.status)) {\n    // Answered call: whoever picked up has answered everything before it.\n    const match = matchContact(event.from, opts.contacts || [], opts);\n    if (match.kind !== 'one') return actions;\n    return onReply(state, {\n      kind: 'reply', contactId: match.contact.id, channel: 'phone call', by: event.answeredBy || 'someone', at: event.at,\n    });\n  }\n\n  const body = isCall ? `Missed call (${event.status})` : event.body;\n  const match = matchContact(event.from, opts.contacts || [], opts);\n\n  if (match.kind !== 'one') {\n    const key = 'phone:' + (match.phone || String(event.from));\n    const existing = state.triage[key];\n    if (existing) {\n      // One Slack post per unknown number, not one per text.\n      existing.count += 1;\n      existing.lastPreview = preview(body);\n      actions.push({ type: 'slack.update', key, ts: existing.ts, text: triageText(existing) });\n      return actions;\n    }\n    const item = state.triage[key] = {\n      phone: match.phone || String(event.from),\n      firstAt: event.at,\n      count: 1,\n      lastPreview: preview(body),\n      candidates: (match.candidates || []).map((c) => ({ id: c.id, name: c.name })),\n      ts: null,\n    };\n    actions.push({ type: 'slack.triage', key, text: triageText(item), candidates: item.candidates });\n    return actions;\n  }\n\n  const contact = match.contact;\n  actions.push({ type: 'ghl.inbound', contactId: contact.id, channel: isCall ? 'call' : 'sms', body });\n\n  const thread = state.threads[contact.id] ??= {\n    contactId: contact.id, name: contact.name || match.phone, pending: [], escalation: null, lastPreview: '',\n  };\n  thread.pending.push(event.at);\n  thread.lastPreview = preview(body);\n\n  if (thread.escalation) {\n    actions.push({ type: 'slack.update', key: contact.id, ts: thread.escalation.ts, text: escalationText(thread) + claimSuffix(thread) });\n  }\n  return actions;\n}\n\nfunction triageText(item) {\n  const who = item.candidates.length\n    ? `matches ${item.candidates.length} contacts (${item.candidates.map((c) => c.name).join(', ')}) - pick one`\n    : 'no contact with this number';\n  const n = item.count === 1 ? '' : ` (${item.count} messages)`;\n  return `${item.phone}: ${who}${n} - \"${item.lastPreview}\"`;\n}\n\nfunction claimSuffix(thread) {\n  return thread.escalation?.claimedBy ? ` - taken by ${thread.escalation.claimedBy}` : '';\n}\n\nfunction onReply(state, event) {\n  const actions = [];\n  const thread = state.threads[event.contactId];\n  if (!thread) return actions;\n\n  // A reply answers what arrived before it, not what arrived after. Events\n  // come in out of order: the GoHighLevel outbound webhook for a 10:05 reply\n  // can land after a 10:06 text, and that text is still unanswered.\n  thread.pending = thread.pending.filter((t) => t > event.at);\n\n  if (thread.pending.length > 0) {\n    if (thread.escalation) {\n      actions.push({ type: 'slack.update', key: thread.contactId, ts: thread.escalation.ts, text: escalationText(thread) + claimSuffix(thread) });\n    }\n    return actions;\n  }\n\n  if (thread.escalation) {\n    actions.push({\n      type: 'slack.update',\n      key: thread.contactId,\n      ts: thread.escalation.ts,\n      text: `${thread.name}: answered by ${event.by} via ${event.channel}. Nothing to do.`,\n      done: true,\n    });\n  }\n  delete state.threads[event.contactId];\n  return actions;\n}\n\nfunction onTick(state, event, opts) {\n  const actions = [];\n  const sla = opts.slaMs ?? SLA_MS;\n\n  for (const thread of Object.values(state.threads)) {\n    if (thread.escalation || thread.pending.length === 0) continue;\n    const waitingSince = Math.min(...thread.pending);\n    if (event.at - waitingSince < sla) continue;\n    thread.escalation = { at: event.at, ts: null, claimedBy: null };\n    actions.push({ type: 'slack.escalate', key: thread.contactId, text: escalationText(thread) });\n  }\n\n  for (const [sid, at] of Object.entries(state.seen)) {\n    if (event.at - at > SEEN_KEEP_MS) delete state.seen[sid];\n  }\n  return actions;\n}\n\nfunction onClaim(state, event) {\n  const thread = state.threads[event.key];\n  if (!thread || !thread.escalation) {\n    return [{ type: 'slack.ephemeral', user: event.user, text: 'Already answered - nothing to do.' }];\n  }\n  const e = thread.escalation;\n  if (e.claimedBy && e.claimedBy !== event.user) {\n    // First click wins. The second person is told who has it rather than\n    // being allowed to start a parallel answer.\n    return [{ type: 'slack.ephemeral', user: event.user, text: `${e.claimedBy} already has this one.` }];\n  }\n  e.claimedBy = event.user;\n  return [{ type: 'slack.update', key: thread.contactId, ts: e.ts, text: escalationText(thread) + claimSuffix(thread) }];\n}\n\n// A person sorted out an unknown number in GoHighLevel: linked it to a\n// contact, created one, or decided it was noise. Only a person does this.\nfunction onTriaged(state, event) {\n  const item = state.triage[event.key];\n  if (!item) return [];\n  delete state.triage[event.key];\n  return [{ type: 'slack.update', key: event.key, ts: item.ts, text: `${item.phone}: sorted by ${event.user}.`, done: true }];\n}\n\nfunction handle(state, event, opts = {}) {\n  if (event.sid && !firstTime(state, event.sid, event.at)) return [];\n\n  switch (event.kind) {\n    case 'sms':\n    case 'call': return onInbound(state, event, opts);\n    case 'reply': return onReply(state, event);\n    case 'tick': return onTick(state, event, opts);\n    case 'claim': return onClaim(state, event);\n    case 'triaged': return onTriaged(state, event);\n    default: return [];\n  }\n}\n\n// chat.postMessage returns the message ts, and chat.update needs it. The ts\n// comes back after the action runs, so it is recorded as a separate step.\nfunction recordPosted(state, key, ts) {\n  if (state.threads[key]?.escalation) state.threads[key].escalation.ts = ts;\n  else if (state.triage[key]) state.triage[key].ts = ts;\n}\n\n// What /inbound in Slack prints: everything still waiting, oldest first.\nfunction waitingSummary(state, now) {\n  const rows = Object.values(state.threads)\n    .filter((t) => t.pending.length)\n    .map((t) => ({ t, since: Math.min(...t.pending) }))\n    .sort((a, b) => a.since - b.since)\n    .map(({ t, since }) => {\n      const mins = Math.floor((now - since) / 60000);\n      return `- ${t.name}: ${t.pending.length} waiting, oldest ${mins} min${claimSuffix(t)}`;\n    });\n  const triage = Object.values(state.triage).length;\n  if (!rows.length && !triage) return 'Nothing waiting.';\n  return [...rows, triage ? `- ${triage} unknown ${triage === 1 ? 'number' : 'numbers'} in triage` : null].filter(Boolean).join('\\n');\n}\n\n\nfunction loadState(rows) {\n  const state = { seen: {}, threads: {}, triage: {} };\n  for (const r of rows) {\n    if (!r.key || !r.data || r.data === 'null') continue;\n    (r.kind === 'triage' ? state.triage : state.threads)[r.key] = JSON.parse(r.data);\n  }\n  return state;\n}\n\n// A closed thread is written as \"null\" rather than deleted, so every change\n// is one upsert by key.\nfunction changedRows(before, state) {\n  const out = [];\n  const keys = new Set([...Object.keys(before.threads), ...Object.keys(before.triage), ...Object.keys(state.threads), ...Object.keys(state.triage)]);\n  for (const key of keys) {\n    const kind = key.startsWith('phone:') ? 'triage' : 'thread';\n    const now = (kind === 'triage' ? state.triage : state.threads)[key] ?? null;\n    const was = (kind === 'triage' ? before.triage : before.threads)[key] ?? null;\n    if (JSON.stringify(now) !== JSON.stringify(was)) out.push({ type: 'row', key, kind, data: JSON.stringify(now) });\n  }\n  return out;\n}\n\nfunction withRow(state, a) {\n  const kind = a.key?.startsWith('phone:') ? 'triage' : 'thread';\n  const data = a.key ? (kind === 'triage' ? state.triage : state.threads)[a.key] : undefined;\n  return data ? { ...a, row: { key: a.key, kind, data } } : a;\n}\n\nconst opts = { slaMs: Number($env.SLA_MINUTES || 10) * 60000, defaultCountry: $env.DEFAULT_COUNTRY || '1' };\n\nconst e = $('Event').first().json.event;\nconst rows = $input.all().map((i) => i.json);\nconst state = loadState(rows);\nconst before = JSON.parse(JSON.stringify(state));\n\nlet contacts = [];\ntry {\n  contacts = ($('GHL: contacts by number').first().json.contacts || []).map((c) => ({\n    id: c.id,\n    name: [c.firstName, c.lastName].filter(Boolean).join(' ') || c.contactName || c.phone,\n    phone: c.phone,\n    additionalPhones: c.additionalPhones,\n  }));\n} catch (err) { /* reply and claim events do not search contacts */ }\n\n// sid dedupe already happened against the data table, upstream.\nconst actions = handle(state, { ...e, sid: undefined }, { ...opts, contacts });\nconst out = [...changedRows(before, state), ...actions.map((a) => ({ ...withRow(state, a), responseUrl: e.responseUrl }))];\nreturn out.map((json) => ({ json }));"
+      },
+      "id": "decide",
+      "name": "Decide",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "every-minute",
+      "name": "Every minute",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        2200,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_INBOUND_THREADS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "inbound_threads"
+        },
+        "returnAll": true
+      },
+      "id": "all-threads",
+      "name": "All threads",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        620
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// A phone number as typed by a person is not an identifier. The same line\n// arrives from Twilio as +14155550142 and sits in the CRM as (415) 555-0142,\n// 415.555.0142, 1-415-555-0142 or 00 1 415 555 0142.\n//\n// Everything is reduced to E.164 before it is compared. A value that cannot be\n// reduced with confidence returns null, and null never matches anything:\n// an unparsed number costs a manual triage, a wrongly parsed one attaches a\n// stranger's message to a client.\n\nfunction normalizePhone(raw, { defaultCountry = '1' } = {}) {\n  if (raw == null) return null;\n  let s = String(raw).trim();\n  if (!s) return null;\n\n  // \"ext. 12\", \"x12\", \"#12\" belong to a desk, not to the line.\n  s = s.replace(/\\s*(?:ext\\.?|x|#)\\s*\\d+\\s*$/i, '');\n\n  let international = s.startsWith('+');\n  // \"+44 (0)20 ...\" shows the trunk zero for local callers; it is not dialled\n  // from abroad and is not part of the number.\n  if (international) s = s.replace(/\\(0\\)/g, '');\n  let digits = s.replace(/\\D/g, '');\n\n  if (!international && digits.startsWith('00')) {\n    international = true;\n    digits = digits.slice(2);\n  }\n\n  if (!international) {\n    if (defaultCountry === '1') {\n      // North America: ten digits, optionally led by the country code.\n      if (digits.length === 10) digits = '1' + digits;\n      else if (!(digits.length === 11 && digits.startsWith('1'))) return null;\n    } else if (digits.startsWith('0')) {\n      // Most other plans: a national number carries a trunk 0 that the\n      // international form drops.\n      digits = defaultCountry + digits.slice(1);\n    } else {\n      return null;\n    }\n  }\n\n  if (digits.length < 8 || digits.length > 15) return null;\n  return '+' + digits;\n}\n\n// Which contact a message belongs to. There are three answers, not two.\n//\n// One contact: route the message to it.\n// None: the number is unknown. It goes to a person to sort out. Creating a\n//   contact for every unrecognised text fills the CRM with delivery\n//   notifications, wrong numbers and one-word replies within a week.\n// Several: the same person imported twice, or a shared office line. Picking\n//   one splits the conversation across two records, and the next person to\n//   open either sees half of it. This also goes to a person.\n\n\n\nfunction phonesOf(contact) {\n  const extra = (contact.additionalPhones || []).map((p) => (typeof p === 'string' ? p : p?.phone));\n  return [contact.phone, ...extra].filter(Boolean);\n}\n\nfunction matchContact(from, contacts, opts = {}) {\n  const phone = normalizePhone(from, opts);\n  if (!phone) return { kind: 'none', phone: null };\n\n  const hits = contacts.filter((c) => phonesOf(c).some((p) => normalizePhone(p, opts) === phone));\n\n  if (hits.length === 1) return { kind: 'one', phone, contact: hits[0] };\n  if (hits.length === 0) return { kind: 'none', phone };\n  return { kind: 'many', phone, candidates: hits };\n}\n\n// The inbox has two failure modes, and they point in opposite directions.\n//\n// Silence: a text arrives at 19:40, nobody sees it until morning.\n// Duplicates: three people see it at once, and the client gets two different\n//   answers from two different people.\n//\n// An escalation that only knows about itself cures the first and causes the\n// second: it keeps pinging Slack about a message somebody already answered\n// from GoHighLevel or from their phone. So the state here is not \"was this\n// escalated\" but \"which inbound messages are still unanswered, by anyone,\n// through any channel\".\n//\n// Everything is a pure function over a plain JSON state, so the same code runs\n// in the tests, in the simulator and inside an n8n Code node.\n\n\n\nconst SLA_MS = 10 * 60 * 1000;\nconst SEEN_KEEP_MS = 48 * 60 * 60 * 1000;\n\n// A call that reached a person is an answer. One that did not is a message\n// that needs one.\nconst MISSED = new Set(['no-answer', 'busy', 'failed', 'canceled']);\n\nfunction emptyState() {\n  return { seen: {}, threads: {}, triage: {} };\n}\n\nfunction preview(text) {\n  const t = String(text ?? '').replace(/\\s+/g, ' ').trim();\n  return t.length > 140 ? t.slice(0, 137) + '...' : t;\n}\n\n// Twilio delivers a webhook again when the first delivery did not get a\n// timely answer, so the same SMS can arrive twice. MessageSid / CallSid is the\n// one thing that stays the same across a redelivery.\nfunction firstTime(state, sid, at) {\n  if (!sid) return true;\n  if (state.seen[sid]) return false;\n  state.seen[sid] = at;\n  return true;\n}\n\nfunction escalationText(thread) {\n  const n = thread.pending.length;\n  return `${thread.name}: ${n} unanswered ${n === 1 ? 'message' : 'messages'} - \"${thread.lastPreview}\"`;\n}\n\nfunction onInbound(state, event, opts) {\n  const actions = [];\n  const isCall = event.kind === 'call';\n\n  if (isCall && !MISSED.has(event.status)) {\n    // Answered call: whoever picked up has answered everything before it.\n    const match = matchContact(event.from, opts.contacts || [], opts);\n    if (match.kind !== 'one') return actions;\n    return onReply(state, {\n      kind: 'reply', contactId: match.contact.id, channel: 'phone call', by: event.answeredBy || 'someone', at: event.at,\n    });\n  }\n\n  const body = isCall ? `Missed call (${event.status})` : event.body;\n  const match = matchContact(event.from, opts.contacts || [], opts);\n\n  if (match.kind !== 'one') {\n    const key = 'phone:' + (match.phone || String(event.from));\n    const existing = state.triage[key];\n    if (existing) {\n      // One Slack post per unknown number, not one per text.\n      existing.count += 1;\n      existing.lastPreview = preview(body);\n      actions.push({ type: 'slack.update', key, ts: existing.ts, text: triageText(existing) });\n      return actions;\n    }\n    const item = state.triage[key] = {\n      phone: match.phone || String(event.from),\n      firstAt: event.at,\n      count: 1,\n      lastPreview: preview(body),\n      candidates: (match.candidates || []).map((c) => ({ id: c.id, name: c.name })),\n      ts: null,\n    };\n    actions.push({ type: 'slack.triage', key, text: triageText(item), candidates: item.candidates });\n    return actions;\n  }\n\n  const contact = match.contact;\n  actions.push({ type: 'ghl.inbound', contactId: contact.id, channel: isCall ? 'call' : 'sms', body });\n\n  const thread = state.threads[contact.id] ??= {\n    contactId: contact.id, name: contact.name || match.phone, pending: [], escalation: null, lastPreview: '',\n  };\n  thread.pending.push(event.at);\n  thread.lastPreview = preview(body);\n\n  if (thread.escalation) {\n    actions.push({ type: 'slack.update', key: contact.id, ts: thread.escalation.ts, text: escalationText(thread) + claimSuffix(thread) });\n  }\n  return actions;\n}\n\nfunction triageText(item) {\n  const who = item.candidates.length\n    ? `matches ${item.candidates.length} contacts (${item.candidates.map((c) => c.name).join(', ')}) - pick one`\n    : 'no contact with this number';\n  const n = item.count === 1 ? '' : ` (${item.count} messages)`;\n  return `${item.phone}: ${who}${n} - \"${item.lastPreview}\"`;\n}\n\nfunction claimSuffix(thread) {\n  return thread.escalation?.claimedBy ? ` - taken by ${thread.escalation.claimedBy}` : '';\n}\n\nfunction onReply(state, event) {\n  const actions = [];\n  const thread = state.threads[event.contactId];\n  if (!thread) return actions;\n\n  // A reply answers what arrived before it, not what arrived after. Events\n  // come in out of order: the GoHighLevel outbound webhook for a 10:05 reply\n  // can land after a 10:06 text, and that text is still unanswered.\n  thread.pending = thread.pending.filter((t) => t > event.at);\n\n  if (thread.pending.length > 0) {\n    if (thread.escalation) {\n      actions.push({ type: 'slack.update', key: thread.contactId, ts: thread.escalation.ts, text: escalationText(thread) + claimSuffix(thread) });\n    }\n    return actions;\n  }\n\n  if (thread.escalation) {\n    actions.push({\n      type: 'slack.update',\n      key: thread.contactId,\n      ts: thread.escalation.ts,\n      text: `${thread.name}: answered by ${event.by} via ${event.channel}. Nothing to do.`,\n      done: true,\n    });\n  }\n  delete state.threads[event.contactId];\n  return actions;\n}\n\nfunction onTick(state, event, opts) {\n  const actions = [];\n  const sla = opts.slaMs ?? SLA_MS;\n\n  for (const thread of Object.values(state.threads)) {\n    if (thread.escalation || thread.pending.length === 0) continue;\n    const waitingSince = Math.min(...thread.pending);\n    if (event.at - waitingSince < sla) continue;\n    thread.escalation = { at: event.at, ts: null, claimedBy: null };\n    actions.push({ type: 'slack.escalate', key: thread.contactId, text: escalationText(thread) });\n  }\n\n  for (const [sid, at] of Object.entries(state.seen)) {\n    if (event.at - at > SEEN_KEEP_MS) delete state.seen[sid];\n  }\n  return actions;\n}\n\nfunction onClaim(state, event) {\n  const thread = state.threads[event.key];\n  if (!thread || !thread.escalation) {\n    return [{ type: 'slack.ephemeral', user: event.user, text: 'Already answered - nothing to do.' }];\n  }\n  const e = thread.escalation;\n  if (e.claimedBy && e.claimedBy !== event.user) {\n    // First click wins. The second person is told who has it rather than\n    // being allowed to start a parallel answer.\n    return [{ type: 'slack.ephemeral', user: event.user, text: `${e.claimedBy} already has this one.` }];\n  }\n  e.claimedBy = event.user;\n  return [{ type: 'slack.update', key: thread.contactId, ts: e.ts, text: escalationText(thread) + claimSuffix(thread) }];\n}\n\n// A person sorted out an unknown number in GoHighLevel: linked it to a\n// contact, created one, or decided it was noise. Only a person does this.\nfunction onTriaged(state, event) {\n  const item = state.triage[event.key];\n  if (!item) return [];\n  delete state.triage[event.key];\n  return [{ type: 'slack.update', key: event.key, ts: item.ts, text: `${item.phone}: sorted by ${event.user}.`, done: true }];\n}\n\nfunction handle(state, event, opts = {}) {\n  if (event.sid && !firstTime(state, event.sid, event.at)) return [];\n\n  switch (event.kind) {\n    case 'sms':\n    case 'call': return onInbound(state, event, opts);\n    case 'reply': return onReply(state, event);\n    case 'tick': return onTick(state, event, opts);\n    case 'claim': return onClaim(state, event);\n    case 'triaged': return onTriaged(state, event);\n    default: return [];\n  }\n}\n\n// chat.postMessage returns the message ts, and chat.update needs it. The ts\n// comes back after the action runs, so it is recorded as a separate step.\nfunction recordPosted(state, key, ts) {\n  if (state.threads[key]?.escalation) state.threads[key].escalation.ts = ts;\n  else if (state.triage[key]) state.triage[key].ts = ts;\n}\n\n// What /inbound in Slack prints: everything still waiting, oldest first.\nfunction waitingSummary(state, now) {\n  const rows = Object.values(state.threads)\n    .filter((t) => t.pending.length)\n    .map((t) => ({ t, since: Math.min(...t.pending) }))\n    .sort((a, b) => a.since - b.since)\n    .map(({ t, since }) => {\n      const mins = Math.floor((now - since) / 60000);\n      return `- ${t.name}: ${t.pending.length} waiting, oldest ${mins} min${claimSuffix(t)}`;\n    });\n  const triage = Object.values(state.triage).length;\n  if (!rows.length && !triage) return 'Nothing waiting.';\n  return [...rows, triage ? `- ${triage} unknown ${triage === 1 ? 'number' : 'numbers'} in triage` : null].filter(Boolean).join('\\n');\n}\n\n\nfunction loadState(rows) {\n  const state = { seen: {}, threads: {}, triage: {} };\n  for (const r of rows) {\n    if (!r.key || !r.data || r.data === 'null') continue;\n    (r.kind === 'triage' ? state.triage : state.threads)[r.key] = JSON.parse(r.data);\n  }\n  return state;\n}\n\n// A closed thread is written as \"null\" rather than deleted, so every change\n// is one upsert by key.\nfunction changedRows(before, state) {\n  const out = [];\n  const keys = new Set([...Object.keys(before.threads), ...Object.keys(before.triage), ...Object.keys(state.threads), ...Object.keys(state.triage)]);\n  for (const key of keys) {\n    const kind = key.startsWith('phone:') ? 'triage' : 'thread';\n    const now = (kind === 'triage' ? state.triage : state.threads)[key] ?? null;\n    const was = (kind === 'triage' ? before.triage : before.threads)[key] ?? null;\n    if (JSON.stringify(now) !== JSON.stringify(was)) out.push({ type: 'row', key, kind, data: JSON.stringify(now) });\n  }\n  return out;\n}\n\nfunction withRow(state, a) {\n  const kind = a.key?.startsWith('phone:') ? 'triage' : 'thread';\n  const data = a.key ? (kind === 'triage' ? state.triage : state.threads)[a.key] : undefined;\n  return data ? { ...a, row: { key: a.key, kind, data } } : a;\n}\n\nconst opts = { slaMs: Number($env.SLA_MINUTES || 10) * 60000, defaultCountry: $env.DEFAULT_COUNTRY || '1' };\n\nconst state = loadState($input.all().map((i) => i.json));\nconst before = JSON.parse(JSON.stringify(state));\nconst actions = handle(state, { kind: 'tick', at: Date.now() }, opts);\nreturn [...changedRows(before, state), ...actions.map((a) => withRow(state, a))].map((json) => ({ json }));"
+      },
+      "id": "sweep",
+      "name": "Sweep",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        620
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "slack-command",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "slack-inbound",
+      "name": "Slack /inbound",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        780
+      ],
+      "webhookId": "slack-command"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Both webhook URLs are public. Anyone who finds them can post an \"inbound\n// SMS\" or press a Slack button, so both requests are checked against the\n// signature the sender computed with a secret only the two sides know.\n\nconst { createHmac, timingSafeEqual } = require('crypto');\n\nfunction same(a, b) {\n  const x = Buffer.from(String(a));\n  const y = Buffer.from(String(b));\n  return x.length === y.length && timingSafeEqual(x, y);\n}\n\n// Twilio: HMAC-SHA1 over the full URL it called, followed by every POST\n// parameter as name + value, names sorted. Base64. Header X-Twilio-Signature.\n//\n// The URL must be the one Twilio used, byte for byte. Behind a proxy that\n// rewrites the scheme or host, the signature is computed over the public URL,\n// not over what the workflow sees.\nfunction twilioSignature(authToken, url, params) {\n  const data = Object.keys(params).sort().reduce((acc, k) => acc + k + params[k], url);\n  return createHmac('sha1', authToken).update(data, 'utf8').digest('base64');\n}\n\nfunction verifyTwilio(authToken, url, params, signature) {\n  if (!signature) return false;\n  return same(twilioSignature(authToken, url, params), signature);\n}\n\n// Slack: HMAC-SHA256 over \"v0:<timestamp>:<raw body>\", hex, prefixed \"v0=\".\n// A request older than five minutes is refused even with a valid signature,\n// otherwise a captured button press can be replayed.\nconst SLACK_MAX_AGE_S = 5 * 60;\n\nfunction slackSignature(signingSecret, timestamp, rawBody) {\n  return 'v0=' + createHmac('sha256', signingSecret).update(`v0:${timestamp}:${rawBody}`, 'utf8').digest('hex');\n}\n\nfunction verifySlack(signingSecret, timestamp, rawBody, signature, nowS) {\n  if (!signature || !timestamp) return false;\n  if (Math.abs(nowS - Number(timestamp)) > SLACK_MAX_AGE_S) return false;\n  return same(slackSignature(signingSecret, timestamp, rawBody), signature);\n}\n\n\n// Slack signs the raw body. n8n keeps it only with the webhook's Raw Body\n// option on; the parsed form fields are not enough to recompute the signature.\nconst req = $input.first().json;\nconst raw = Buffer.from($input.first().binary.data.data, 'base64').toString('utf8');\nconst ok = verifySlack($env.SLACK_SIGNING_SECRET, req.headers['x-slack-request-timestamp'], raw, req.headers['x-slack-signature'], Math.floor(Date.now() / 1000));\n\nreturn [{ json: { ok } }];"
+      },
+      "id": "verify-slack-command",
+      "name": "Verify Slack command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "Command signed?",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "command-signed-",
+      "name": "Command signed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        780
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_INBOUND_THREADS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "inbound_threads"
+        },
+        "returnAll": true
+      },
+      "id": "all-threads-command-",
+      "name": "All threads (command)",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        740
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// A phone number as typed by a person is not an identifier. The same line\n// arrives from Twilio as +14155550142 and sits in the CRM as (415) 555-0142,\n// 415.555.0142, 1-415-555-0142 or 00 1 415 555 0142.\n//\n// Everything is reduced to E.164 before it is compared. A value that cannot be\n// reduced with confidence returns null, and null never matches anything:\n// an unparsed number costs a manual triage, a wrongly parsed one attaches a\n// stranger's message to a client.\n\nfunction normalizePhone(raw, { defaultCountry = '1' } = {}) {\n  if (raw == null) return null;\n  let s = String(raw).trim();\n  if (!s) return null;\n\n  // \"ext. 12\", \"x12\", \"#12\" belong to a desk, not to the line.\n  s = s.replace(/\\s*(?:ext\\.?|x|#)\\s*\\d+\\s*$/i, '');\n\n  let international = s.startsWith('+');\n  // \"+44 (0)20 ...\" shows the trunk zero for local callers; it is not dialled\n  // from abroad and is not part of the number.\n  if (international) s = s.replace(/\\(0\\)/g, '');\n  let digits = s.replace(/\\D/g, '');\n\n  if (!international && digits.startsWith('00')) {\n    international = true;\n    digits = digits.slice(2);\n  }\n\n  if (!international) {\n    if (defaultCountry === '1') {\n      // North America: ten digits, optionally led by the country code.\n      if (digits.length === 10) digits = '1' + digits;\n      else if (!(digits.length === 11 && digits.startsWith('1'))) return null;\n    } else if (digits.startsWith('0')) {\n      // Most other plans: a national number carries a trunk 0 that the\n      // international form drops.\n      digits = defaultCountry + digits.slice(1);\n    } else {\n      return null;\n    }\n  }\n\n  if (digits.length < 8 || digits.length > 15) return null;\n  return '+' + digits;\n}\n\n// Which contact a message belongs to. There are three answers, not two.\n//\n// One contact: route the message to it.\n// None: the number is unknown. It goes to a person to sort out. Creating a\n//   contact for every unrecognised text fills the CRM with delivery\n//   notifications, wrong numbers and one-word replies within a week.\n// Several: the same person imported twice, or a shared office line. Picking\n//   one splits the conversation across two records, and the next person to\n//   open either sees half of it. This also goes to a person.\n\n\n\nfunction phonesOf(contact) {\n  const extra = (contact.additionalPhones || []).map((p) => (typeof p === 'string' ? p : p?.phone));\n  return [contact.phone, ...extra].filter(Boolean);\n}\n\nfunction matchContact(from, contacts, opts = {}) {\n  const phone = normalizePhone(from, opts);\n  if (!phone) return { kind: 'none', phone: null };\n\n  const hits = contacts.filter((c) => phonesOf(c).some((p) => normalizePhone(p, opts) === phone));\n\n  if (hits.length === 1) return { kind: 'one', phone, contact: hits[0] };\n  if (hits.length === 0) return { kind: 'none', phone };\n  return { kind: 'many', phone, candidates: hits };\n}\n\n// The inbox has two failure modes, and they point in opposite directions.\n//\n// Silence: a text arrives at 19:40, nobody sees it until morning.\n// Duplicates: three people see it at once, and the client gets two different\n//   answers from two different people.\n//\n// An escalation that only knows about itself cures the first and causes the\n// second: it keeps pinging Slack about a message somebody already answered\n// from GoHighLevel or from their phone. So the state here is not \"was this\n// escalated\" but \"which inbound messages are still unanswered, by anyone,\n// through any channel\".\n//\n// Everything is a pure function over a plain JSON state, so the same code runs\n// in the tests, in the simulator and inside an n8n Code node.\n\n\n\nconst SLA_MS = 10 * 60 * 1000;\nconst SEEN_KEEP_MS = 48 * 60 * 60 * 1000;\n\n// A call that reached a person is an answer. One that did not is a message\n// that needs one.\nconst MISSED = new Set(['no-answer', 'busy', 'failed', 'canceled']);\n\nfunction emptyState() {\n  return { seen: {}, threads: {}, triage: {} };\n}\n\nfunction preview(text) {\n  const t = String(text ?? '').replace(/\\s+/g, ' ').trim();\n  return t.length > 140 ? t.slice(0, 137) + '...' : t;\n}\n\n// Twilio delivers a webhook again when the first delivery did not get a\n// timely answer, so the same SMS can arrive twice. MessageSid / CallSid is the\n// one thing that stays the same across a redelivery.\nfunction firstTime(state, sid, at) {\n  if (!sid) return true;\n  if (state.seen[sid]) return false;\n  state.seen[sid] = at;\n  return true;\n}\n\nfunction escalationText(thread) {\n  const n = thread.pending.length;\n  return `${thread.name}: ${n} unanswered ${n === 1 ? 'message' : 'messages'} - \"${thread.lastPreview}\"`;\n}\n\nfunction onInbound(state, event, opts) {\n  const actions = [];\n  const isCall = event.kind === 'call';\n\n  if (isCall && !MISSED.has(event.status)) {\n    // Answered call: whoever picked up has answered everything before it.\n    const match = matchContact(event.from, opts.contacts || [], opts);\n    if (match.kind !== 'one') return actions;\n    return onReply(state, {\n      kind: 'reply', contactId: match.contact.id, channel: 'phone call', by: event.answeredBy || 'someone', at: event.at,\n    });\n  }\n\n  const body = isCall ? `Missed call (${event.status})` : event.body;\n  const match = matchContact(event.from, opts.contacts || [], opts);\n\n  if (match.kind !== 'one') {\n    const key = 'phone:' + (match.phone || String(event.from));\n    const existing = state.triage[key];\n    if (existing) {\n      // One Slack post per unknown number, not one per text.\n      existing.count += 1;\n      existing.lastPreview = preview(body);\n      actions.push({ type: 'slack.update', key, ts: existing.ts, text: triageText(existing) });\n      return actions;\n    }\n    const item = state.triage[key] = {\n      phone: match.phone || String(event.from),\n      firstAt: event.at,\n      count: 1,\n      lastPreview: preview(body),\n      candidates: (match.candidates || []).map((c) => ({ id: c.id, name: c.name })),\n      ts: null,\n    };\n    actions.push({ type: 'slack.triage', key, text: triageText(item), candidates: item.candidates });\n    return actions;\n  }\n\n  const contact = match.contact;\n  actions.push({ type: 'ghl.inbound', contactId: contact.id, channel: isCall ? 'call' : 'sms', body });\n\n  const thread = state.threads[contact.id] ??= {\n    contactId: contact.id, name: contact.name || match.phone, pending: [], escalation: null, lastPreview: '',\n  };\n  thread.pending.push(event.at);\n  thread.lastPreview = preview(body);\n\n  if (thread.escalation) {\n    actions.push({ type: 'slack.update', key: contact.id, ts: thread.escalation.ts, text: escalationText(thread) + claimSuffix(thread) });\n  }\n  return actions;\n}\n\nfunction triageText(item) {\n  const who = item.candidates.length\n    ? `matches ${item.candidates.length} contacts (${item.candidates.map((c) => c.name).join(', ')}) - pick one`\n    : 'no contact with this number';\n  const n = item.count === 1 ? '' : ` (${item.count} messages)`;\n  return `${item.phone}: ${who}${n} - \"${item.lastPreview}\"`;\n}\n\nfunction claimSuffix(thread) {\n  return thread.escalation?.claimedBy ? ` - taken by ${thread.escalation.claimedBy}` : '';\n}\n\nfunction onReply(state, event) {\n  const actions = [];\n  const thread = state.threads[event.contactId];\n  if (!thread) return actions;\n\n  // A reply answers what arrived before it, not what arrived after. Events\n  // come in out of order: the GoHighLevel outbound webhook for a 10:05 reply\n  // can land after a 10:06 text, and that text is still unanswered.\n  thread.pending = thread.pending.filter((t) => t > event.at);\n\n  if (thread.pending.length > 0) {\n    if (thread.escalation) {\n      actions.push({ type: 'slack.update', key: thread.contactId, ts: thread.escalation.ts, text: escalationText(thread) + claimSuffix(thread) });\n    }\n    return actions;\n  }\n\n  if (thread.escalation) {\n    actions.push({\n      type: 'slack.update',\n      key: thread.contactId,\n      ts: thread.escalation.ts,\n      text: `${thread.name}: answered by ${event.by} via ${event.channel}. Nothing to do.`,\n      done: true,\n    });\n  }\n  delete state.threads[event.contactId];\n  return actions;\n}\n\nfunction onTick(state, event, opts) {\n  const actions = [];\n  const sla = opts.slaMs ?? SLA_MS;\n\n  for (const thread of Object.values(state.threads)) {\n    if (thread.escalation || thread.pending.length === 0) continue;\n    const waitingSince = Math.min(...thread.pending);\n    if (event.at - waitingSince < sla) continue;\n    thread.escalation = { at: event.at, ts: null, claimedBy: null };\n    actions.push({ type: 'slack.escalate', key: thread.contactId, text: escalationText(thread) });\n  }\n\n  for (const [sid, at] of Object.entries(state.seen)) {\n    if (event.at - at > SEEN_KEEP_MS) delete state.seen[sid];\n  }\n  return actions;\n}\n\nfunction onClaim(state, event) {\n  const thread = state.threads[event.key];\n  if (!thread || !thread.escalation) {\n    return [{ type: 'slack.ephemeral', user: event.user, text: 'Already answered - nothing to do.' }];\n  }\n  const e = thread.escalation;\n  if (e.claimedBy && e.claimedBy !== event.user) {\n    // First click wins. The second person is told who has it rather than\n    // being allowed to start a parallel answer.\n    return [{ type: 'slack.ephemeral', user: event.user, text: `${e.claimedBy} already has this one.` }];\n  }\n  e.claimedBy = event.user;\n  return [{ type: 'slack.update', key: thread.contactId, ts: e.ts, text: escalationText(thread) + claimSuffix(thread) }];\n}\n\n// A person sorted out an unknown number in GoHighLevel: linked it to a\n// contact, created one, or decided it was noise. Only a person does this.\nfunction onTriaged(state, event) {\n  const item = state.triage[event.key];\n  if (!item) return [];\n  delete state.triage[event.key];\n  return [{ type: 'slack.update', key: event.key, ts: item.ts, text: `${item.phone}: sorted by ${event.user}.`, done: true }];\n}\n\nfunction handle(state, event, opts = {}) {\n  if (event.sid && !firstTime(state, event.sid, event.at)) return [];\n\n  switch (event.kind) {\n    case 'sms':\n    case 'call': return onInbound(state, event, opts);\n    case 'reply': return onReply(state, event);\n    case 'tick': return onTick(state, event, opts);\n    case 'claim': return onClaim(state, event);\n    case 'triaged': return onTriaged(state, event);\n    default: return [];\n  }\n}\n\n// chat.postMessage returns the message ts, and chat.update needs it. The ts\n// comes back after the action runs, so it is recorded as a separate step.\nfunction recordPosted(state, key, ts) {\n  if (state.threads[key]?.escalation) state.threads[key].escalation.ts = ts;\n  else if (state.triage[key]) state.triage[key].ts = ts;\n}\n\n// What /inbound in Slack prints: everything still waiting, oldest first.\nfunction waitingSummary(state, now) {\n  const rows = Object.values(state.threads)\n    .filter((t) => t.pending.length)\n    .map((t) => ({ t, since: Math.min(...t.pending) }))\n    .sort((a, b) => a.since - b.since)\n    .map(({ t, since }) => {\n      const mins = Math.floor((now - since) / 60000);\n      return `- ${t.name}: ${t.pending.length} waiting, oldest ${mins} min${claimSuffix(t)}`;\n    });\n  const triage = Object.values(state.triage).length;\n  if (!rows.length && !triage) return 'Nothing waiting.';\n  return [...rows, triage ? `- ${triage} unknown ${triage === 1 ? 'number' : 'numbers'} in triage` : null].filter(Boolean).join('\\n');\n}\n\n\nfunction loadState(rows) {\n  const state = { seen: {}, threads: {}, triage: {} };\n  for (const r of rows) {\n    if (!r.key || !r.data || r.data === 'null') continue;\n    (r.kind === 'triage' ? state.triage : state.threads)[r.key] = JSON.parse(r.data);\n  }\n  return state;\n}\n\n// A closed thread is written as \"null\" rather than deleted, so every change\n// is one upsert by key.\nfunction changedRows(before, state) {\n  const out = [];\n  const keys = new Set([...Object.keys(before.threads), ...Object.keys(before.triage), ...Object.keys(state.threads), ...Object.keys(state.triage)]);\n  for (const key of keys) {\n    const kind = key.startsWith('phone:') ? 'triage' : 'thread';\n    const now = (kind === 'triage' ? state.triage : state.threads)[key] ?? null;\n    const was = (kind === 'triage' ? before.triage : before.threads)[key] ?? null;\n    if (JSON.stringify(now) !== JSON.stringify(was)) out.push({ type: 'row', key, kind, data: JSON.stringify(now) });\n  }\n  return out;\n}\n\nfunction withRow(state, a) {\n  const kind = a.key?.startsWith('phone:') ? 'triage' : 'thread';\n  const data = a.key ? (kind === 'triage' ? state.triage : state.threads)[a.key] : undefined;\n  return data ? { ...a, row: { key: a.key, kind, data } } : a;\n}\n\nconst opts = { slaMs: Number($env.SLA_MINUTES || 10) * 60000, defaultCountry: $env.DEFAULT_COUNTRY || '1' };\n\nconst state = loadState($input.all().map((i) => i.json));\nreturn [{ json: { text: waitingSummary(state, Date.now()) } }];"
+      },
+      "id": "summary",
+      "name": "Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        740
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ response_type: \"ephemeral\", text: $json.text }) }}",
+        "options": {}
+      },
+      "id": "reply-to-command",
+      "name": "Reply to command",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        740
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "responseBody": "",
+        "options": {
+          "responseCode": 401,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/plain"
+              }
+            ]
+          }
+        }
+      },
+      "id": "command-reject",
+      "name": "Command reject",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        860
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "row",
+                    "leftValue": "={{ $json.type }}",
+                    "rightValue": "row",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "row"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "ghl",
+                    "leftValue": "={{ $json.type }}",
+                    "rightValue": "ghl.inbound",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ghl"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "escalate",
+                    "leftValue": "={{ $json.type }}",
+                    "rightValue": "slack.escalate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "escalate"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "triage",
+                    "leftValue": "={{ $json.type }}",
+                    "rightValue": "slack.triage",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "triage"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "update",
+                    "leftValue": "={{ $json.type }}",
+                    "rightValue": "slack.update",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "update"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "private",
+                    "leftValue": "={{ $json.type }}",
+                    "rightValue": "slack.ephemeral",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "private"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "route",
+      "name": "Route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        2860,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upsert",
+        "dataTableId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_INBOUND_THREADS_TABLE_ID",
+          "mode": "id",
+          "cachedResultName": "inbound_threads"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "key",
+              "keyValue": "={{ $json.key }}"
+            }
+          ]
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "key": "={{ $json.key }}",
+            "kind": "={{ $json.kind }}",
+            "data": "={{ $json.data }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "key",
+              "displayName": "key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "kind",
+              "displayName": "kind",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "data",
+              "displayName": "data",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "save-thread",
+      "name": "Save thread",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        3300,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/conversations/messages/inbound",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-04-15"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ type: \"SMS\", contactId: $json.contactId, message: $json.body, conversationProviderId: $env.GHL_CONVERSATION_PROVIDER_ID }) }}",
+        "options": {}
+      },
+      "id": "ghl-add-inbound-message",
+      "name": "GHL: add inbound message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.postMessage",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": false,
+        "headerParameters": {
+          "parameters": []
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  channel: $json.type === 'slack.triage' ? $env.SLACK_TRIAGE_CHANNEL_ID : $env.SLACK_INBOUND_CHANNEL_ID,\n  text: $json.text,\n  blocks: [\n    { type: 'section', text: { type: 'mrkdwn', text: $json.text } },\n    { type: 'actions', elements: [ $json.type === 'slack.triage'\n      ? { type: 'button', text: { type: 'plain_text', text: 'Sorted' }, action_id: 'triaged', value: $json.key }\n      : { type: 'button', text: { type: 'plain_text', text: 'Take it' }, action_id: 'claim', value: $json.key, style: 'primary' } ] }\n  ]\n}) }}",
+        "options": {}
+      },
+      "id": "slack-post",
+      "name": "Slack: post",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// chat.postMessage answered with the ts that every later chat.update needs.\nreturn $input.all().map((item, i) => {\n  const a = $('Route').itemMatching(i)?.json;\n  if (!a?.row || !item.json.ok) return null;\n  const data = { ...a.row.data };\n  if (a.row.kind === 'triage') data.ts = item.json.ts;\n  else data.escalation = { ...data.escalation, ts: item.json.ts };\n  return { json: { type: 'row', key: a.row.key, kind: a.row.kind, data: JSON.stringify(data) } };\n}).filter(Boolean);"
+      },
+      "id": "remember-ts",
+      "name": "Remember ts",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://slack.com/api/chat.update",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": false,
+        "headerParameters": {
+          "parameters": []
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  channel: $json.key.startsWith('phone:') ? $env.SLACK_TRIAGE_CHANNEL_ID : $env.SLACK_INBOUND_CHANNEL_ID,\n  ts: $json.ts,\n  text: $json.text,\n  blocks: $json.done\n    ? [ { type: 'section', text: { type: 'mrkdwn', text: ':white_check_mark: ' + $json.text } } ]\n    : [ { type: 'section', text: { type: 'mrkdwn', text: $json.text } },\n        { type: 'actions', elements: [ { type: 'button', text: { type: 'plain_text', text: 'Take it' }, action_id: 'claim', value: $json.key } ] } ]\n}) }}",
+        "options": {}
+      },
+      "id": "slack-update",
+      "name": "Slack: update",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.responseUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ response_type: \"ephemeral\", replace_original: false, text: $json.text }) }}",
+        "options": {}
+      },
+      "id": "slack-tell-privately",
+      "name": "Slack: tell privately",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        680
+      ]
+    }
+  ],
+  "connections": {
+    "Twilio SMS": {
+      "main": [
+        [
+          {
+            "node": "Verify Twilio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Twilio call status": {
+      "main": [
+        [
+          {
+            "node": "Verify Twilio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Twilio": {
+      "main": [
+        [
+          {
+            "node": "Signed by Twilio?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signed by Twilio?": {
+      "main": [
+        [
+          {
+            "node": "TwiML ack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "TwiML ack": {
+      "main": [
+        [
+          {
+            "node": "Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GHL outbound message": {
+      "main": [
+        [
+          {
+            "node": "Reply event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reply event": {
+      "main": [
+        [
+          {
+            "node": "Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack button": {
+      "main": [
+        [
+          {
+            "node": "Verify Slack button",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Slack button": {
+      "main": [
+        [
+          {
+            "node": "Signed by Slack?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signed by Slack?": {
+      "main": [
+        [
+          {
+            "node": "Slack ack",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack reject",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack ack": {
+      "main": [
+        [
+          {
+            "node": "Event",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Event": {
+      "main": [
+        [
+          {
+            "node": "Seen?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Seen?": {
+      "main": [
+        [
+          {
+            "node": "First delivery?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First delivery?": {
+      "main": [
+        [
+          {
+            "node": "Mark seen",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark seen": {
+      "main": [
+        [
+          {
+            "node": "Needs a contact?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs a contact?": {
+      "main": [
+        [
+          {
+            "node": "GHL: contacts by number",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Thread key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GHL: contacts by number": {
+      "main": [
+        [
+          {
+            "node": "Thread key",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Thread key": {
+      "main": [
+        [
+          {
+            "node": "Thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Thread": {
+      "main": [
+        [
+          {
+            "node": "Decide",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Decide": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every minute": {
+      "main": [
+        [
+          {
+            "node": "All threads",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All threads": {
+      "main": [
+        [
+          {
+            "node": "Sweep",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sweep": {
+      "main": [
+        [
+          {
+            "node": "Route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack /inbound": {
+      "main": [
+        [
+          {
+            "node": "Verify Slack command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verify Slack command": {
+      "main": [
+        [
+          {
+            "node": "Command signed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Command signed?": {
+      "main": [
+        [
+          {
+            "node": "All threads (command)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Command reject",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "All threads (command)": {
+      "main": [
+        [
+          {
+            "node": "Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summary": {
+      "main": [
+        [
+          {
+            "node": "Reply to command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route": {
+      "main": [
+        [
+          {
+            "node": "Save thread",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "GHL: add inbound message",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack: post",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack: post",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack: update",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack: tell privately",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack: post": {
+      "main": [
+        [
+          {
+            "node": "Remember ts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Remember ts": {
+      "main": [
+        [
+          {
+            "node": "Save thread",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

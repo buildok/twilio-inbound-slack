@@ -1,0 +1,15 @@
+{
+  "name": "twilio-inbound-slack",
+  "version": "1.0.0",
+  "description": "Inbound Twilio SMS and missed calls routed to the right GoHighLevel contact, escalated to Slack when nobody answers, and taken off Slack when somebody answers from anywhere else.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "sim": "node sim/simulate.js",
+    "build": "node n8n/build-workflows.mjs"
+  }
+}
