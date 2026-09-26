@@ -91,6 +91,7 @@ Slack workspace:
 | a second SMS while escalated | the same post updated to "2 unanswered messages", no second post |
 | *Take it* | the post shows who took it |
 | a reply typed in GoHighLevel | within a minute the post changed to "answered ... Nothing to do." |
+| `/inbound` after that | signature verified, answered "Nothing waiting." |
 
 Two things only the live run showed:
 
@@ -101,6 +102,5 @@ Two things only the live run showed:
   (email is blocked on sandbox agencies). It still answered the thread: what
   counts is that someone replied in the conversation.
 
-Not run live: missed calls (the trial documentation covers SMS only), and the
-`/inbound` slash command. Twilio logs warning `12300` because n8n answers the
+Not run live: missed calls (the trial documentation covers SMS only). Twilio logs warning `12300` because n8n answers the
 webhook with JSON; delivery is not affected.
