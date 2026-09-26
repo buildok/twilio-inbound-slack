@@ -93,7 +93,13 @@ Slack workspace:
 | a reply typed in GoHighLevel | within a minute the post changed to "answered ... Nothing to do." |
 | `/inbound` after that | signature verified, answered "Nothing waiting." |
 
-Two things only the live run showed:
+Three things only the live run showed:
+
+- GoHighLevel contact search does not see a contact created a second earlier.
+  A text from a client added moments before went to triage as an unknown
+  number; a minute later the same number matched. It fails the safe way -
+  nothing is attached to the wrong contact or lost - but a contact created by
+  an import and texted straight away will land in triage once.
 
 - n8n's Code node sandbox has no `URLSearchParams`, which the Slack payload
   parsing used and Node has. The first button press failed on it; the form is

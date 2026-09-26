@@ -74,6 +74,41 @@ two minutes, was taken with the button, and was taken off Slack by a reply
 typed in GoHighLevel. What was and was not run, and what the live run found,
 is in [`docs/setup.md`](docs/setup.md#what-was-run-live).
 
+## What it looks like
+
+Dana Ruiz is a made-up client with a made-up number, so that no real phone ends
+up in a public picture. Her texts went through the same webhook as a real one,
+signed with the account's Twilio auth token; the first live run used a real
+phone and looked the same.
+
+A text, and nobody answers for two minutes (the SLA is set low for the demo):
+
+![Escalation in Slack](docs/img/slack-1-escalated.png)
+
+Somebody takes it - the post says who, and the next person to press the button
+is told it is taken:
+
+![Taken](docs/img/slack-2-taken.png)
+
+The reply is typed in GoHighLevel, not in Slack:
+
+![The conversation in GoHighLevel](docs/img/ghl-conversation.png)
+
+(The email itself was blocked - GoHighLevel does not send email from sandbox
+agencies. It still counts: what closes the thread is that someone replied.)
+
+Within a minute the Slack post stops asking:
+
+![Answered](docs/img/slack-3-answered.png)
+
+A number that matches no contact goes to a separate channel, once per number:
+
+![Triage](docs/img/slack-triage.png)
+
+The workflow - five entrances, one check, one decision:
+
+![The n8n workflow](docs/img/n8n-workflow.png)
+
 ## Run it
 
 Nothing here needs an account, a credential or a network connection.
