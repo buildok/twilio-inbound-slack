@@ -29,6 +29,10 @@ $ node sim/simulate.js answered-in-ghl
 
 ## What it does about it
 
+**A reply in GoHighLevel is found by reading the conversation.** Every minute
+the workflow reads the latest messages of each contact still waiting. No
+Marketplace app is needed, and a reply cannot be missed because a webhook was.
+
 **A reply answers what arrived before it, and nothing after.** Webhooks do not
 arrive in order: the notice of a 10:05 reply can land after a 10:06 text. The
 10:06 text is still unanswered, and it escalates on its own clock.
@@ -62,6 +66,14 @@ client back and getting through closes the thread just like a text reply.
 checked with the auth token, Slack requests with the signing secret and a
 five-minute freshness limit so a captured button press cannot be replayed.
 
+## Run live
+
+It was run end to end on a real phone, a Twilio trial number, a GoHighLevel
+sub-account and a Slack workspace: an SMS found its contact, escalated after
+two minutes, was taken with the button, and was taken off Slack by a reply
+typed in GoHighLevel. What was and was not run, and what the live run found,
+is in [`docs/setup.md`](docs/setup.md#what-was-run-live).
+
 ## Run it
 
 Nothing here needs an account, a credential or a network connection.
@@ -89,7 +101,7 @@ node sim/simulate.js all   # run them
 | `lib/inbox.js` | what is still unanswered, what to escalate, what to take off Slack |
 | `lib/signatures.js` | Twilio and Slack request signatures |
 | `sim/` | a stand-in for Twilio, GoHighLevel and Slack, and the five scenarios |
-| `n8n/` | the workflow, generated from the library by `build-workflows.mjs` |
+| `n8n/` | the workflow, generated from the library by `build-workflows.mjs`; settings come from an n8n data table |
 | `docs/setup.md` | what to configure in Twilio, GoHighLevel, Slack and n8n |
 
 The Code nodes in the workflow are the library files pasted in by the build
